@@ -9,6 +9,8 @@ import argparse
 import json
 import datetime
 import atexit
+from html import escape
+from itertools import zip_longest
 import pandas as pd
 from rich.console import Console
 from rich.table import Table
@@ -58,6 +60,28 @@ if not os.path.isfile(excel_filename):
     print(f"Current directory: {os.getcwd()}\n", file=sys.stderr)
     print_usage()
 
+
+def _clean_account_id(account_id):
+    """Normalize account IDs for consistent nickname and CLI matching."""
+    clean_id = str(account_id).strip().replace('*', '')
+    if clean_id.isdigit():
+        clean_id = clean_id.lstrip('0') or '0'
+    return clean_id
+
+
+def _match_csv_accounts(reference, csv_account_ids, allow_numeric_suffix=False):
+    """Match an account ID or a masked numeric suffix against CSV accounts."""
+    reference = reference.strip()
+    suffix = reference.lstrip('*')
+    masked = reference.startswith('*') and suffix.isdigit()
+    if not masked:
+        exact = [account for account in csv_account_ids
+                 if _clean_account_id(account) == _clean_account_id(reference)]
+        if exact or not (allow_numeric_suffix and reference.isdigit()):
+            return exact
+    return [account for account in csv_account_ids if account.endswith(suffix)]
+
+
 # Load account nicknames (optional)
 account_nicknames = {}
 account_types = {}
@@ -81,7 +105,7 @@ try:
                 account_types[account_id] = 'unknown'
 
             # Populate cleaned lookup (remove asterisks)
-            clean_id = account_id.replace('*', '')  # pylint: disable=redefined-outer-name
+            clean_id = _clean_account_id(account_id)  # pylint: disable=redefined-outer-name
             account_nicknames_clean[clean_id] = account_nicknames[account_id]
             account_types_clean[clean_id] = account_types[account_id]
 except FileNotFoundError:
@@ -100,7 +124,7 @@ def get_account_display_name(account_id, include_type=False):  # pylint: disable
     Returns:
         Display name with optional type information
     """
-    clean_id = account_id.replace('*', '')  # pylint: disable=redefined-outer-name
+    clean_id = _clean_account_id(account_id)  # pylint: disable=redefined-outer-name
 
     # Try exact match first, then fall back to cleaned match
     nickname = account_nicknames.get(account_id)
@@ -123,7 +147,7 @@ def get_account_display_name(account_id, include_type=False):  # pylint: disable
 
 def get_account_type(account_id):  # pylint: disable=redefined-outer-name
     """Return account type using exact or cleaned id lookup."""
-    clean_id = account_id.replace('*', '')  # pylint: disable=redefined-outer-name
+    clean_id = _clean_account_id(account_id)  # pylint: disable=redefined-outer-name
     if account_id in account_types:
         return account_types[account_id]
     if clean_id in account_types_clean:
@@ -340,13 +364,55 @@ def _add_invested_summary(elements, heading_style, invested_data):
     data.append(['TOTAL', f"${invested_data['Dollars'].sum():,.2f}", "100.00%"])
     elements.append(_create_pdf_table(data))
 
-def _add_accounts_list(elements, heading_style, accounts_data):
-    """Add available accounts section to PDF."""
-    elements.append(Paragraph("Available Accounts", heading_style))
-    data = [['Account', 'Type', 'Holdings']]
+def _add_account_tables(elements, heading_style, accounts_data):
+    """Add the account list and grouped accounts side by side to the PDF."""
+    cell_style = ParagraphStyle('AccountCell', fontSize=8, leading=10)
+    left_data = [['Account', 'Type', 'Holdings']]
     for _, item in accounts_data.iterrows():
-        data.append([item['Account'], item['Account_Type'], str(int(item['Holdings']))])
-    elements.append(_create_pdf_table(data, has_total_row=False))
+        left_data.append([
+            Paragraph(escape(str(item['Account'])), cell_style),
+            Paragraph(escape(str(item['Account_Type'])), cell_style),
+            str(int(item['Holdings']))
+        ])
+    right_data = [['Type', 'Account', 'Count']]
+    group_rows = []
+    for group_name, group in accounts_data.groupby('Account_Type', dropna=False):
+        group_rows.append(len(right_data) + 1)
+        right_data.append([Paragraph(escape(str(group_name)), cell_style), '', str(len(group))])
+        for grouped_name in group['Account']:
+            right_data.append(['', Paragraph(escape(str(grouped_name)), cell_style), ''])
+    right_data.append(['TOTAL', '', str(len(accounts_data))])
+    pdf_table = RLTable(
+        [[Paragraph("Available Accounts", heading_style), '', '', '',
+          Paragraph("Accounts by Type", heading_style), '', '']]
+        + [left + [''] + right for left, right in zip_longest(
+            left_data, right_data, fillvalue=['', '', ''])],
+        colWidths=[2.3*inch, inch, 0.65*inch, 0.15*inch, 0.95*inch, 2.5*inch, 0.55*inch],
+        repeatRows=2,
+    )
+    style = [
+        ('SPAN', (0, 0), (2, 0)),
+        ('SPAN', (4, 0), (6, 0)),
+        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+        ('BACKGROUND', (0, 1), (2, 1), colors.HexColor('#4a90e2')),
+        ('BACKGROUND', (4, 1), (6, 1), colors.HexColor('#4a90e2')),
+        ('TEXTCOLOR', (0, 1), (2, 1), colors.whitesmoke),
+        ('TEXTCOLOR', (4, 1), (6, 1), colors.whitesmoke),
+        ('FONTNAME', (0, 1), (-1, 1), 'Helvetica-Bold'),
+        ('FONTSIZE', (0, 1), (-1, 1), 8),
+        ('BOTTOMPADDING', (0, 1), (-1, 1), 12),
+        ('ALIGN', (2, 1), (2, -1), 'RIGHT'),
+        ('ALIGN', (6, 1), (6, -1), 'RIGHT'),
+        ('GRID', (0, 1), (2, len(left_data)), 1, colors.grey),
+        ('GRID', (4, 1), (6, len(right_data)), 1, colors.grey),
+        ('BACKGROUND', (4, len(right_data)), (6, len(right_data)), colors.HexColor('#e8f4f8')),
+        ('FONTNAME', (4, len(right_data)), (6, len(right_data)), 'Helvetica-Bold'),
+    ]
+    for group_index in group_rows:
+        style.append(('BACKGROUND', (4, group_index), (6, group_index), colors.HexColor('#f2f2f2')))
+        style.append(('FONTNAME', (6, group_index), (6, group_index), 'Helvetica-Bold'))
+    pdf_table.setStyle(TableStyle(style))
+    elements.append(pdf_table)
 
 def _add_asset_location_table(elements, heading_style, asset_location_data):
     """Add asset location table section to PDF."""
@@ -431,6 +497,8 @@ def generate_pdf(data_dict, accounts_filter=None):
     else:
         filename = f"asset_allocation_report_all_{timestamp}.pdf"
 
+    os.makedirs('reports', exist_ok=True)
+    filename = os.path.join('reports', filename)
     doc = SimpleDocTemplate(filename, pagesize=landscape(letter))
     elements = []
     styles = getSampleStyleSheet()
@@ -480,7 +548,7 @@ def generate_pdf(data_dict, accounts_filter=None):
     elements.append(PageBreak())
 
     # 7. Available Accounts
-    _add_accounts_list(elements, heading_style, data_dict['accounts_data'])
+    _add_account_tables(elements, heading_style, data_dict['accounts_data'])
 
     # 8. Asset Location Tables (Tax Efficiency Planning)
     elements.append(PageBreak())
@@ -493,28 +561,132 @@ def generate_pdf(data_dict, accounts_filter=None):
     return filename
 
 
-# Read the AssetAllocation.xls file into a pandas dataframe
+def _parse_currency(value):
+    """Convert a formatted currency string to a float."""
+    if pd.isna(value):
+        return 0.0
+    text = str(value).strip().replace('$', '').replace(',', '')
+    if text in ('', '--', '-'):
+        return 0.0
+    try:
+        return float(text)
+    except ValueError:
+        return 0.0
+
+
+def _parse_percentage(value):
+    """Convert a percentage string or number to a percentage value."""
+    if pd.isna(value):
+        return 0.0
+    text = str(value).strip().replace('%', '').replace(',', '')
+    if text in ('', '--', '-'):
+        return 0.0
+    try:
+        return float(text)
+    except ValueError:
+        return 0.0
+
+
+def read_asset_allocation(filename):
+    """Read a Fidelity XLS/XLSX or CSV asset-allocation export."""
+    suffix = os.path.splitext(filename)[1].lower()
+
+    if suffix == '.csv':
+        data = pd.read_csv(filename, encoding='utf-8-sig', dtype={'Account': str})
+        data.columns = [str(col).strip() for col in data.columns]
+
+        required_columns = {'Symbol', 'Description', 'Account', 'Total Value'}
+        missing_columns = required_columns.difference(data.columns)
+        if missing_columns:
+            raise ValueError(
+                f"CSV is missing required columns: {', '.join(sorted(missing_columns))}"
+            )
+
+        data = data.dropna(subset=['Symbol', 'Account', 'Total Value'])
+        data = data[data['Symbol'].astype(str).str.strip() != '']
+
+        column_aliases = {'Short Term': 'Short_term'}
+        allocation_columns = [
+            'Domestic Stock', 'Foreign Stock', 'Bonds', 'Short_term',
+            'Unknown', 'Other', 'Convertibles', 'Preferred'
+        ]
+
+        data = data.rename(columns=column_aliases)
+        for column in allocation_columns:
+            if column not in data.columns:
+                data[column] = 0.0
+
+        data['Total Value'] = data['Total Value'].apply(_parse_currency)
+        for column in allocation_columns:
+            percentage = data[column].apply(_parse_percentage)
+            data[column] = percentage / 100.0 * data['Total Value']
+
+        data['Account'] = data['Account'].astype(str).str.strip()
+        data = data[['Symbol', 'Description', 'Account'] + allocation_columns].copy()
+        return data
+
+    data = pd.read_excel(filename)
+    if len(data) == 0:
+        raise ValueError('The Excel file contains no data')
+
+    data.columns = data.iloc[0]
+    data = data.iloc[1:].reset_index(drop=True)
+    data.columns = [str(col).strip() for col in data.columns]
+    data = data.dropna(subset=['Symbol'])
+    data = data[data['Account'].astype(str).str.strip().str.lower() != 'subtotal']
+    return data
+
+
+# Read the asset-allocation export into a pandas dataframe
 try:
-    df = pd.read_excel(excel_filename)
+    df = read_asset_allocation(excel_filename)
 except (FileNotFoundError, PermissionError, ValueError, ImportError) as e:
-    print(f"\nError: Failed to read Excel file '{excel_filename}': {e}", file=sys.stderr)
+    print(f"\nError: Failed to read input file '{excel_filename}': {e}", file=sys.stderr)
     sys.exit(1)
 
-# The first row contains the actual headers, so set them properly
-df.columns = df.iloc[0]
-df = df.iloc[1:].reset_index(drop=True)
-
-# Strip whitespace from column names
-df.columns = df.columns.str.strip()
-
-# Remove rows that are NaN or contain disclaimer text
-df = df.dropna(subset=['Symbol'])
+df_original = df.copy()
+is_csv = os.path.splitext(excel_filename)[1].lower() == '.csv'
+if is_csv:
+    csv_accounts = df['Account'].dropna().unique().tolist()
+    resolved_nicknames = {}
+    resolved_types = {}
+    for configured_id, configured_nickname in account_nicknames.items():
+        matches = _match_csv_accounts(configured_id, csv_accounts)
+        if len(matches) > 1:
+            print(f"Error: Account nickname '{configured_id}' is ambiguous; "
+                  "use a full account ID in account_nicknames.json.", file=sys.stderr)
+            sys.exit(1)
+        if matches:
+            matched_id = matches[0]
+            if matched_id in resolved_nicknames:
+                print("Error: Multiple nickname entries match the same CSV account; "
+                      "keep only one entry per account.", file=sys.stderr)
+                sys.exit(1)
+            resolved_nicknames[matched_id] = configured_nickname
+            resolved_types[matched_id] = account_types[configured_id]
+    account_nicknames = resolved_nicknames
+    account_types = resolved_types
+    account_nicknames_clean = {}
+    account_types_clean = {}
 
 # Filter by account if specified
 if args.account:
-    # Support shorthand: remove asterisks from provided account names for comparison
-    account_patterns = [acc.replace('*', '') for acc in args.account]
-    df = df[df['Account'].str.strip().str.replace('*', '').isin(account_patterns)]
+    if is_csv:
+        selected_accounts = set()
+        for requested_account in args.account:
+            matches = _match_csv_accounts(requested_account, csv_accounts, allow_numeric_suffix=True)
+            if not matches:
+                print(f"Error: Account '{requested_account}' was not found in the CSV.", file=sys.stderr)
+                sys.exit(1)
+            if len(matches) > 1:
+                print(f"Error: Account '{requested_account}' is ambiguous; "
+                      "use a full account ID.", file=sys.stderr)
+                sys.exit(1)
+            selected_accounts.add(matches[0])
+        df = df[df['Account'].isin(selected_accounts)]
+    else:
+        account_patterns = [_clean_account_id(acc) for acc in args.account]
+        df = df[df['Account'].map(_clean_account_id).isin(account_patterns)]
     print(f"Analyzing accounts: {', '.join(args.account)}")
     print("=" * 120)
 else:
@@ -524,7 +696,10 @@ else:
 print()
 
 # Get the asset allocation columns (everything except Symbol, Description, and Account)
-asset_columns = [col for col in df.columns if col not in ['Symbol', 'Description', 'Account']]
+asset_columns = [
+    col for col in df.columns
+    if col not in ['Symbol', 'Description', 'Account', 'Quantity', 'Total Value']
+]
 
 # Convert asset allocation columns to numeric
 for col in asset_columns:
@@ -738,13 +913,6 @@ print("Use --account option to analyze a specific account:")
 print("Example: python check_allocation.py --account \"*1234\"")
 print("=" * 70)
 
-# Read the original dataframe to get all accounts
-df_original = pd.read_excel(excel_filename)
-df_original.columns = df_original.iloc[0]
-df_original = df_original.iloc[1:].reset_index(drop=True)
-df_original.columns = df_original.columns.str.strip()
-df_original = df_original.dropna(subset=['Symbol'])
-
 # Get unique accounts and their holdings
 accounts = df_original['Account'].dropna().unique()
 account_df = pd.DataFrame({
@@ -761,6 +929,19 @@ table.add_column("Type", style="magenta", width=12)
 table.add_column("Holdings", style="green", justify="right")
 for _, row in account_df.iterrows():
     table.add_row(row['Account'], row['Account_Type'], str(int(row['Holdings'])))
+console.print(table)
+
+print("\nAccounts by Type:")
+print("=" * 70)
+table = Table(title="Accounts by Type", show_header=True, header_style="bold cyan")
+table.add_column("Type", style="magenta")
+table.add_column("Account", style="yellow")
+table.add_column("Count", style="green", justify="right")
+for group_type, account_group in account_df.groupby('Account_Type', dropna=False):
+    table.add_row(str(group_type), "", str(len(account_group)), style="bold")
+    for account_name in account_group['Account']:
+        table.add_row("", str(account_name), "")
+table.add_row("TOTAL", "", str(len(account_df)), style="bold white")
 console.print(table)
 
 # ===== ASSET LOCATION TABLE (Tax Efficiency Planning) =====
@@ -881,17 +1062,19 @@ print("=" * 70)
 asset_location_by_type_df = asset_location_df.groupby('Account_Type', dropna=False)[['Stocks','Bonds','Total']].sum().reset_index()
 asset_location_by_type_df = asset_location_by_type_df.sort_values('Total', ascending=False).reset_index(drop=True)
 
-# Calculate efficiency: bonds in tax-deferred are efficient, others are inefficient
+# Calculate efficiency: bonds in tax-deferred and Roth accounts are efficient
 total_bonds_all_types = asset_location_by_type_df['Bonds'].sum()
 def calc_efficiency(row):  # pylint: disable=redefined-outer-name
     """Calculate tax efficiency rating for bond placement per account type total."""
     if row['Bonds'] == 0:
         return "N/A"
-    if row['Account_Type'] == 'tax-deferred':
+    if row['Account_Type'] in ('tax-deferred', 'roth'):
         return "Efficient"
     # Percentage of this account type's total that is bonds (inefficient placement)
     if row['Total'] > 0:
-        pct = (row['Bonds'] / row['Total']) * 100
+        pct = round(float((row['Bonds'] / row['Total']) * 100), 1)
+        if pct == 0:
+            return "Efficient"
         return f"{pct:.1f}% Inefficient"
     return "N/A"
 

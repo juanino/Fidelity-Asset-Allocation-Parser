@@ -1,4 +1,4 @@
 {
-  "excel_filename": "AssetAllocation.xls",
+  "excel_filename": "Asset_allocation.csv",
   "cash_symbols": ["FZDXX", "SPAXX", "FZFXX", "FDRXX", "FCASH"]
 }

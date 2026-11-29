@@ -1,7 +1,7 @@
 # Asset Allocation Analysis Tool
 
 ## Overview
-This Python script analyzes your investment portfolio's asset allocation from a Fidelity Excel export file (`AssetAllocation.xls`). It provides detailed breakdowns of how your investments are distributed across different asset classes.
+This Python script analyzes your investment portfolio's asset allocation from a Fidelity Excel or CSV export file. It provides detailed breakdowns of how your investments are distributed across different asset classes.
 
 ## What It Does
 
@@ -68,17 +68,26 @@ Aggregates stocks and bonds by account type with an efficiency rating for tax pl
 - **Bonds**: Total bonds in this account type
 - **Total**: Combined total
 - **Efficiency**: Tax efficiency rating
-  - **Efficient** (green): Bonds in tax-deferred accounts
-  - **X% Inefficient** (red): Bonds in taxable/Roth accounts (shows % of total bonds)
+  - **Efficient** (green): Bonds in tax-deferred or Roth accounts, or a bond
+    percentage that rounds to 0.0% in a taxable or unknown account type
+  - **X% Inefficient** (red): Bonds in taxable or unknown account types when X
+    rounds to a nonzero value; X is the bond percentage of that type's combined
+    stocks and bonds, rounded to one decimal place
   - **N/A**: No bonds in this account type
 
-**Tax Efficiency Guidelines:**
-- Bonds generate ordinary income, so they're most tax-efficient in tax-deferred accounts
-- Stocks are tax-efficient in taxable accounts (long-term capital gains treatment)
-- Roth accounts are best for high-growth assets
+This is a simplified rule for avoiding currently taxable bond income. Income
+in tax-deferred and Roth accounts generally isn't taxed annually; withdrawals
+from tax-deferred accounts are generally taxable, while qualified Roth
+withdrawals are tax-free. The rating does not account for tax-exempt bonds,
+income from other assets, or individual tax circumstances.
+Rounding affects only the label: a small nonzero bond position can still produce
+taxable income.
 
 ### 9. **PDF Report**
-Automatically generates a professional PDF report containing all the analysis tables with timestamps.
+Automatically generates a timestamped PDF report in the `reports/` directory, creating it if needed.
+The Available Accounts page also groups accounts by type and shows the count for
+each type, including unknown types. Like the available accounts list, this
+summary covers all accounts in the input file even when an account filter is used.
 
 ## Installation
 
@@ -135,14 +144,14 @@ Displays available command-line options.
 
 - `make install` - Create virtual environment and install dependencies
 - `make run` - Run the asset allocation analysis
-- `make clean` - Remove generated PDF reports
+- `make clean` - Remove generated PDF reports from `reports/` and the current directory
 - `make lint` - Run pylint on the code
 - `make help` - Show available make targets
 
 ## Input File and Configuration
 
 The script expects:
-1. An Excel file specified in `config.json` (default: `AssetAllocation.xls`)
+1. An Excel or CSV file specified in `config.json` (default: `Asset_allocation.csv`)
 2. A `config.json` file in the same directory
 3. (Optional) An `account_nicknames.json` file for friendly account names
 
@@ -184,6 +193,13 @@ cp account_nicknames.json.example account_nicknames.json
 
 The nicknames and types will appear in both console output and PDF reports. Account types are used in the Asset Location tables for tax efficiency analysis.
 
+For CSV files, a masked nickname key such as `*****1234` matches an account
+ending in `1234`; leading zeroes in the suffix are significant. CSV account
+filters also accept a masked or numeric suffix, such as `--account "*1234"`
+or `--account 1234`. A suffix must identify one account; use the full account
+ID if it is ambiguous. If multiple nickname entries match the same account,
+remove the duplicate entry.
+
 **Note:** The `account_nicknames.json` file is excluded from git to protect your privacy.
 
 ### config.json
@@ -194,7 +210,7 @@ The configuration file controls:
 Example `config.json`:
 ```json
 {
-  "excel_filename": "AssetAllocation.xls",
+  "excel_filename": "Asset_allocation.csv",
   "cash_symbols": ["FZDXX", "SPAXX", "FZFXX"]
 }
 ```
@@ -212,6 +228,22 @@ The Excel file should be exported from Fidelity and contain the following column
 - Other
 - Convertibles
 - Preferred
+
+### CSV File Format
+CSV exports should use the Fidelity asset-allocation export format. The script recognizes:
+- Symbol
+- Description
+- Account
+- Domestic Stock
+- Foreign Stock
+- Bonds
+- Short Term
+- Other
+- Convertibles
+- Preferred
+- Total Value
+
+CSV percentages are converted to dollar allocations using each holding's `Total Value`.
 
 ## Key Features
 - ✅ Multi-account support with optional filtering

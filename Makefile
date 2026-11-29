@@ -25,7 +25,7 @@ run:
 
 clean:
 	@echo "Cleaning up PDF reports..."
-	rm -f asset_allocation_report_*.pdf
+	rm -f asset_allocation_report_*.pdf reports/asset_allocation_report_*.pdf
 	@echo "PDF reports removed."
 
 lint:
