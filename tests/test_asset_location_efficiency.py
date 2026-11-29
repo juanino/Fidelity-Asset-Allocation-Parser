@@ -1,31 +1,35 @@
-import base64
-import json
+"""Verify tax-efficiency reporting for account types."""
+
 import re
-import subprocess
-import sys
 import tempfile
 import unittest
-import zlib
 from pathlib import Path
 
-
-SCRIPT = Path(__file__).resolve().parents[1] / "check_allocation.py"
-ANSI = re.compile(r"\x1b\[[0-9;]*m")
+from tests.report_test_utils import pdf_pages, run_report, write_config, write_nicknames
 
 
 class AssetLocationEfficiencyTests(unittest.TestCase):
+    """Exercise efficiency labels in console and PDF reports."""
+
+    def efficiency_pdf_text(self, path, output):
+        """Return the account-type efficiency text from a generated PDF."""
+        report_name = re.search(r"PDF report successfully generated: (.+\.pdf)", output)
+        if report_name is None:
+            self.fail("PDF report was not generated")
+        pages = pdf_pages(path, report_name.group(1))
+        section = next(page for page in pages if b"(Asset Location by Account Type)" in page)
+        section = section.split(b"(Asset Location by Account Type)", 1)[1]
+        return re.findall(rb"\((.*?)\) Tj", section)
+
     def test_rounding_efficiency_threshold(self):
+        """Classify small nonzero amounts using the displayed precision."""
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
-            (path / "config.json").write_text(json.dumps({
-                "excel_filename": "input.csv", "cash_symbols": ["SPAXX"]
-            }), encoding="utf-8")
-            (path / "account_nicknames.json").write_text(json.dumps({
-                "nicknames": {
-                    key: {"name": key, "type": "taxable"}
-                    for key in ("Tsmall", "Tlarge", "Tnone")
-                }
-            }), encoding="utf-8")
+            write_config(path)
+            write_nicknames(path, {
+                key: {"name": key, "type": "taxable"}
+                for key in ("Tsmall", "Tlarge", "Tnone")
+            })
             (path / "input.csv").write_text(
                 "Symbol,Description,Account,Domestic Stock,Bonds,Total Value\n"
                 "MIX,Example,Tsmall,99.951%,0.049%,$10000\n"
@@ -41,42 +45,28 @@ class AssetLocationEfficiencyTests(unittest.TestCase):
                 ("Usmall", "unknown", "Efficient", "$4.90"),
             ):
                 with self.subTest(account=account):
-                    result = subprocess.run(
-                        [sys.executable, str(SCRIPT), "--account", account],
-                        cwd=path, text=True, capture_output=True, check=False
-                    )
+                    result, output = run_report(path, ["--account", account])
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    output = ANSI.sub("", result.stdout)
                     section = output.split("Asset Location by Account Type:", 1)[1].split(
                         "Invested vs Not Invested:", 1
                     )[0]
                     self.assertRegex(section, rf"│\s*{account_type}\s*│[^\n]*{re.escape(status)}")
-                    report_name = re.search(r"PDF report successfully generated: (.+\.pdf)", output)
-                    self.assertIsNotNone(report_name, result.stderr)
-                    pdf = (path / report_name.group(1)).read_bytes()
-                    streams = re.findall(rb"stream\r?\n(.*?)endstream", pdf, re.S)
-                    pages = [zlib.decompress(base64.a85decode(stream, adobe=True)) for stream in streams]
-                    section = next(page for page in pages if b"(Asset Location by Account Type)" in page)
-                    section = section.split(b"(Asset Location by Account Type)", 1)[1]
-                    text = re.findall(rb"\((.*?)\) Tj", section)
+                    text = self.efficiency_pdf_text(path, output)
                     index = text.index(account_type.encode())
                     self.assertEqual(text[index + 2], bonds.encode())
                     self.assertEqual(text[index + 4], status.encode())
 
     def test_efficiency_by_account_type(self):
+        """Check Roth, tax-deferred, taxable and unknown account labels."""
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
-            (path / "config.json").write_text(json.dumps({
-                "excel_filename": "input.csv", "cash_symbols": ["SPAXX"]
-            }), encoding="utf-8")
-            (path / "account_nicknames.json").write_text(json.dumps({
-                "nicknames": {
-                    "R1": {"name": "Roth", "type": "roth"},
-                    "R2": {"name": "Roth stocks", "type": "roth"},
-                    "D1": {"name": "Deferred", "type": "tax-deferred"},
-                    "T1": {"name": "Taxable", "type": "taxable"},
-                }
-            }), encoding="utf-8")
+            write_config(path)
+            write_nicknames(path, {
+                "R1": {"name": "Roth", "type": "roth"},
+                "R2": {"name": "Roth stocks", "type": "roth"},
+                "D1": {"name": "Deferred", "type": "tax-deferred"},
+                "T1": {"name": "Taxable", "type": "taxable"},
+            })
             (path / "input.csv").write_text(
                 "Symbol,Description,Account,Domestic Stock,Bonds,Short Term,Total Value\n"
                 "MIX,Example,R1,80%,20%,--,$100.00\n"
@@ -93,12 +83,8 @@ class AssetLocationEfficiencyTests(unittest.TestCase):
                 (["--account", "R2"], {"roth": "N/A"}),
             ):
                 with self.subTest(args=args):
-                    result = subprocess.run(
-                        [sys.executable, str(SCRIPT), *args],
-                        cwd=path, text=True, capture_output=True, check=False
-                    )
+                    result, output = run_report(path, args)
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    output = ANSI.sub("", result.stdout)
                     section = output.split("Asset Location by Account Type:", 1)[1].split(
                         "Invested vs Not Invested:", 1
                     )[0]
@@ -108,14 +94,7 @@ class AssetLocationEfficiencyTests(unittest.TestCase):
                     )
                     self.assertEqual(dict(rows), expected)
 
-                    report_name = re.search(r"PDF report successfully generated: (.+\.pdf)", output)
-                    self.assertIsNotNone(report_name, result.stderr)
-                    pdf = (path / report_name.group(1)).read_bytes()
-                    streams = re.findall(rb"stream\r?\n(.*?)endstream", pdf, re.S)
-                    pages = [zlib.decompress(base64.a85decode(stream, adobe=True)) for stream in streams]
-                    section = next(page for page in pages if b"(Asset Location by Account Type)" in page)
-                    section = section.split(b"(Asset Location by Account Type)", 1)[1]
-                    text = re.findall(rb"\((.*?)\) Tj", section)
+                    text = self.efficiency_pdf_text(path, output)
                     for account_type, status in expected.items():
                         index = text.index(account_type.encode())
                         self.assertEqual(text[index + 4], status.encode())

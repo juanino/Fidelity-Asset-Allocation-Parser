@@ -145,7 +145,7 @@ Displays available command-line options.
 - `make install` - Create virtual environment and install dependencies
 - `make run` - Run the asset allocation analysis
 - `make clean` - Remove generated PDF reports from `reports/` and the current directory
-- `make lint` - Run pylint on the code
+- `make lint` - Run pylint on the application and tests
 - `make help` - Show available make targets
 
 ## Input File and Configuration

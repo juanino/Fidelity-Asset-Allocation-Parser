@@ -30,4 +30,4 @@ clean:
 
 lint:
 	@echo "Running pylint..."
-	$(PYLINT) ./check_allocation.py
+	$(PYLINT) ./check_allocation.py ./pdf_report.py ./tests/*.py
