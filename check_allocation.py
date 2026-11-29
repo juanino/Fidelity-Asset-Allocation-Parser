@@ -99,9 +99,8 @@ try:
                 account_types[nickname_id] = 'unknown'
 
             # Populate cleaned lookup (remove asterisks)
-            normalized_nickname_id = _clean_account_id(nickname_id)
-            account_nicknames_clean[normalized_nickname_id] = account_nicknames[nickname_id]
-            account_types_clean[normalized_nickname_id] = account_types[nickname_id]
+            account_nicknames_clean[_clean_account_id(nickname_id)] = account_nicknames[nickname_id]
+            account_types_clean[_clean_account_id(nickname_id)] = account_types[nickname_id]
 except FileNotFoundError:
     pass  # Nicknames file is optional
 except json.JSONDecodeError as e:
